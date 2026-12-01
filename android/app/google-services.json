@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "121113987988",
+    "project_id": "tommy-store-col",
+    "storage_bucket": "tommy-store-col.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:121113987988:android:e247804a809cf02af25d81",
+        "android_client_info": {
+          "package_name": "com.tommystore.tommy_store"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD88hAFl8v2uiLegq3uCpG4HCqyoZbcNYg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

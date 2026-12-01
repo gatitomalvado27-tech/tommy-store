@@ -1,0 +1,907 @@
+rules_version = '2';
+
+// =============================================================================
+// Tommy Store — Cloud Firestore Security Rules (Spark Free Plan)
+// =============================================================================
+//
+// Assumed Data Model
+// =============================================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - email: string (required, valid email, <= 254 chars)
+//   - fullName: string (required, 1..120 chars)
+//   - role: string (required, enum: 'owner' | 'seller')
+//   - active: bool (required)
+//   - permissions: map (required, <= 30 keys, e.g. canProcessReturns, canManageCash)
+//   - phone: string | null (optional, <= 30 chars)
+//   - storeId: string (optional, 1..64 chars)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: stores
+// Document ID: {storeId} (single-store bootstrap uses 'main')
+// Fields:
+//   - name: string (required, 1..120 chars)
+//   - displaySizeSystem: string (optional, 1..20 chars, e.g. 'US' | 'EU' | 'CO' | 'UK' | 'CM')
+//   - currency: string (optional, 1..10 chars, e.g. 'COP')
+//   - nit: string | null (optional, <= 40 chars)
+//   - address: string | null (optional, <= 250 chars)
+//   - phone: string | null (optional, <= 30 chars)
+//   - email: string | null (optional, <= 254 chars)
+//   - whatsapp: string | null (optional, <= 30 chars)
+//   - instagram: string | null (optional, <= 80 chars)
+//   - receiptHeader: string | null (optional, <= 300 chars)
+//   - receiptFooter: string | null (optional, <= 300 chars)
+//   - logoUrl: string | null (optional, <= 500 chars)
+//   - lowStockThreshold: int (optional, 0..10000)
+//   - layawayDefaultDays: int (optional, 1..365)
+//   - creditDefaultDays: int (optional, 1..365)
+//   - ownerUid: string (optional, 1..128 chars)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// STRICT OWNER-ONLY FINANCIAL & AUDIT COLLECTIONS (Sellers NEVER have access):
+//   - variant_costs/{variantId}: unitCost, averageCost, lastPurchaseCost, etc.
+//   - sale_financials/{saleId}: netRevenue, totalCost, grossProfit, marginPercent, items
+//   - suppliers/{supplierId}: name, contactName, phone, email, nit, address, notes, active
+//   - purchases/{purchaseId}: supplierId, totalAmount, items, status, notes
+//   - expenses/{expenseId}: category, amount, description, paymentMethod, date
+//   - audit_logs/{logId}: action, performedByUid, entityType, entityId, details (IMMUTABLE)
+//
+// Collection: products
+// Document ID: {productId}
+// Fields:
+//   - name: string (required, 1..160 chars)
+//   - salePrice: int (required, >= 0, COP)
+//   - promoPrice: int | null (optional, >= 0, COP)
+//   - totalStock: int (required, >= 0)
+//   - reservedStock: int (required, >= 0, <= totalStock)
+//   - active: bool (optional)
+//   - status: string (optional, <= 30 chars)
+//   - brand, category, subcategory, gender, reference, skuPrefix, sizeType, description, storeId
+//   - tags: list (optional, <= 30), imageUrls: list (optional, <= 10)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Subcollection: products/{productId}/variants
+// Document ID: {variantId}
+// Fields:
+//   - stock: int (required, >= 0)
+//   - reservedStock: int (required, >= 0, <= stock)
+//   - status: string (optional, enum: 'active' | 'out_of_stock' | 'reserved' | 'inactive' | 'discontinued')
+//   - salePriceOverride: int | null (optional, >= 0)
+//   - promoPriceOverride: int | null (optional, >= 0)
+//   - sku, barcode, color, colorHex, size, sizeMap, minStock, imageUrl, productId
+//   - createdAt: timestamp (optional, immutable if present)
+//   - updatedAt: timestamp (required)
+//
+// Collection: inventory_movements (IMMUTABLE LEDGER)
+// Document ID: {movementId}
+// Fields:
+//   - productId: string (required, 1..128)
+//   - variantId: string (required, 1..128)
+//   - type: string (required, 1..50)
+//   - performedByUid: string (required, must equal request.auth.uid)
+//   - quantityDelta: int (optional), quantity: int (optional, >= 0)
+//   - previousStock: int (optional, >= 0), newStock: int (optional, >= 0)
+//   - reason, referenceId, referenceType, performedByName, sku
+//   - createdAt: timestamp (required)
+//
+// Collection: sales (NO DELETE; strict seller return-only update)
+// Document ID: {saleId}
+// Fields:
+//   - sellerUid: string (required, immutable, must equal request.auth.uid on create)
+//   - netTotal: int (required, >= 0, COP)
+//   - subtotal, discountTotal, taxTotal, amountPaid, changeGiven: int (optional, >= 0)
+//   - status: string (required, enum: 'completed' | 'partially_returned' | 'returned' | 'exchanged' | 'voided')
+//   - items: list (required, 1..200)
+//   - financialsSynced: bool (optional, sellers cannot set true)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: returns_exchanges (IMMUTABLE LEDGER)
+// Document ID: {docId}
+// Fields:
+//   - saleId: string (required, 1..128)
+//   - type: string (required, enum: 'return' | 'exchange' | 'partial_return')
+//   - performedByUid: string (required, must equal request.auth.uid)
+//   - refundAmount: int (optional, >= 0), differenceAmount: int (optional)
+//   - returnedItems / exchangedItems / items: list (optional, <= 200)
+//   - createdAt: timestamp (required)
+//
+// Collection: customers
+// Document ID: {customerId}
+// Fields:
+//   - fullName or name: string (required, 1..150)
+//   - phone, email, documentNumber, address, notes, active, totalPurchases, creditBalance
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: layaways & credits (NO DELETE)
+// Document ID: {layawayId} / {creditId}
+// Fields:
+//   - customerId: string (required, immutable, 1..128)
+//   - totalAmount: int (required, >= 0)
+//   - paidAmount: int (required, >= 0, <= totalAmount)
+//   - remainingAmount: int (required, >= 0)
+//   - status: string (required)
+//   - items / payments: list (optional, bounded)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: cash_sessions (NO DELETE)
+// Document ID: {sessionId}
+// Fields:
+//   - openedByUid: string (required, immutable, 1..128)
+//   - status: string (required, enum: 'open' | 'closed')
+//   - openingBalance: int (required, immutable, >= 0)
+//   - openedAt: timestamp (required, immutable)
+//   - expectedBalance, actualBalance, difference, cashSalesTotal, transferSalesTotal, cardSalesTotal, expensesTotal
+//   - createdAt: timestamp (optional, immutable if present), updatedAt: timestamp (optional)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Core Auth & Role Helper Functions (Spark Plan — Document-Backed RBAC)
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function userDocExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isAuthenticated() &&
+        userDocExists(request.auth.uid) &&
+        currentUserData().active == true;
+    }
+
+    function isOwner() {
+      return isActiveUser() && currentUserData().role == 'owner';
+    }
+
+    function isSeller() {
+      return isActiveUser() && currentUserData().role == 'seller';
+    }
+
+    function hasPermission(perm) {
+      return isOwner() || (
+        isSeller() &&
+        currentUserData().permissions is map &&
+        perm in currentUserData().permissions &&
+        currentUserData().permissions[perm] == true
+      );
+    }
+
+    function sellerCanManageCash() {
+      return isSeller() &&
+        currentUserData().permissions is map &&
+        (
+          ('canManageCash' in currentUserData().permissions && currentUserData().permissions.canManageCash == true) ||
+          ('canOpenCashSession' in currentUserData().permissions && currentUserData().permissions.canOpenCashSession == true) ||
+          ('canUseCashRegister' in currentUserData().permissions && currentUserData().permissions.canUseCashRegister == true)
+        );
+    }
+
+    // Bootstrap window is open ONLY before stores/main is created.
+    function isBootstrapWindow() {
+      return isAuthenticated() &&
+        !exists(/databases/$(database)/documents/stores/main);
+    }
+
+    // Supports both sequential bootstrap (users/{uid} then stores/main)
+    // and atomic WriteBatch bootstrap (users/{uid} + stores/main together).
+    function isOwnerOrBootstrapping() {
+      return isOwner() || (
+        isAuthenticated() &&
+        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner' &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    // =========================================================================
+    // Generic Validation Helper Functions
+    // =========================================================================
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isOptionalEmail(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        isValidEmail(data[field]);
+    }
+
+    function isNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    function isOptionalNonNegInt(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isNonNegInt(data[field]);
+    }
+
+    function isOptionalNonNegNumber(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= 0);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is timestamp;
+    }
+
+    function isOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isOptionalMap(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is map && data[field].size() <= maxSize);
+    }
+
+    // =========================================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // =========================================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(data, ['email', 'fullName', 'role', 'active', 'permissions', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'fullName', 'role', 'active', 'permissions', 'phone', 'storeId', 'createdAt', 'updatedAt']) &&
+        isValidEmail(data.email) &&
+        isValidString(data.fullName, 1, 120) &&
+        data.role in ['owner', 'seller'] &&
+        data.active is bool &&
+        data.permissions is map && data.permissions.size() <= 30 &&
+        isOptionalString(data, 'phone', 0, 30) &&
+        isOptionalString(data, 'storeId', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStore(data) {
+      return hasRequiredFields(data, ['name', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 30 &&
+        isValidString(data.name, 1, 120) &&
+        isOptionalString(data, 'displaySizeSystem', 1, 20) &&
+        isOptionalString(data, 'currency', 1, 10) &&
+        isOptionalString(data, 'nit', 0, 40) &&
+        isOptionalString(data, 'address', 0, 250) &&
+        isOptionalString(data, 'phone', 0, 30) &&
+        isOptionalEmail(data, 'email') &&
+        isOptionalString(data, 'whatsapp', 0, 30) &&
+        isOptionalString(data, 'instagram', 0, 80) &&
+        isOptionalString(data, 'receiptHeader', 0, 300) &&
+        isOptionalString(data, 'receiptFooter', 0, 300) &&
+        isOptionalString(data, 'logoUrl', 0, 500) &&
+        isOptionalNonNegInt(data, 'lowStockThreshold') &&
+        isOptionalNonNegInt(data, 'layawayDefaultDays') &&
+        isOptionalNonNegInt(data, 'creditDefaultDays') &&
+        isOptionalString(data, 'ownerUid', 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVariantCost(data) {
+      return data.keys().size() <= 25 &&
+        isOptionalString(data, 'productId', 1, 128) &&
+        isOptionalString(data, 'variantId', 1, 128) &&
+        isOptionalString(data, 'sku', 0, 80) &&
+        isOptionalNonNegNumber(data, 'unitCost') &&
+        isOptionalNonNegNumber(data, 'averageCost') &&
+        isOptionalNonNegNumber(data, 'lastPurchaseCost') &&
+        isOptionalNonNegNumber(data, 'freightCost') &&
+        isOptionalNonNegNumber(data, 'packagingCost') &&
+        isOptionalNonNegNumber(data, 'totalUnitCost') &&
+        isOptionalString(data, 'supplierId', 0, 128) &&
+        isOptionalTimestamp(data, 'createdAt') &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidSaleFinancial(data) {
+      return data.keys().size() <= 25 &&
+        isOptionalString(data, 'saleId', 1, 128) &&
+        isOptionalNonNegNumber(data, 'netRevenue') &&
+        isOptionalNonNegNumber(data, 'totalCost') &&
+        (!('grossProfit' in data) || data.grossProfit is number) &&
+        (!('marginPercent' in data) || data.marginPercent is number) &&
+        isOptionalList(data, 'items', 200) &&
+        isOptionalTimestamp(data, 'saleDate') &&
+        isOptionalTimestamp(data, 'createdAt') &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidSupplier(data) {
+      return hasRequiredFields(data, ['name', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 25 &&
+        isValidString(data.name, 1, 150) &&
+        isOptionalString(data, 'contactName', 0, 120) &&
+        isOptionalString(data, 'phone', 0, 30) &&
+        isOptionalEmail(data, 'email') &&
+        isOptionalString(data, 'nit', 0, 40) &&
+        isOptionalString(data, 'address', 0, 250) &&
+        isOptionalString(data, 'notes', 0, 1000) &&
+        isOptionalBool(data, 'active') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return hasRequiredFields(data, ['totalAmount', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 25 &&
+        isOptionalString(data, 'supplierId', 1, 128) &&
+        isOptionalString(data, 'supplierName', 1, 150) &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        isOptionalNonNegNumber(data, 'subtotal') &&
+        isOptionalNonNegNumber(data, 'freightCost') &&
+        isOptionalList(data, 'items', 200) &&
+        (!('status' in data) || data.status in ['draft', 'ordered', 'received', 'partial', 'paid', 'cancelled']) &&
+        isOptionalString(data, 'invoiceNumber', 0, 80) &&
+        isOptionalString(data, 'notes', 0, 1000) &&
+        isOptionalTimestamp(data, 'purchaseDate') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return hasRequiredFields(data, ['category', 'amount', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 25 &&
+        isValidString(data.category, 1, 80) &&
+        data.amount is number && data.amount >= 0 &&
+        isOptionalString(data, 'description', 0, 500) &&
+        isOptionalString(data, 'notes', 0, 500) &&
+        isOptionalString(data, 'paymentMethod', 0, 40) &&
+        isOptionalString(data, 'receiptNumber', 0, 80) &&
+        isOptionalString(data, 'cashSessionId', 0, 128) &&
+        isOptionalTimestamp(data, 'date') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return hasRequiredFields(data, ['action', 'performedByUid', 'createdAt']) &&
+        data.keys().size() <= 20 &&
+        isValidString(data.action, 1, 100) &&
+        data.performedByUid == request.auth.uid &&
+        isOptionalString(data, 'entityType', 0, 60) &&
+        isOptionalString(data, 'entityId', 0, 128) &&
+        isOptionalString(data, 'summary', 0, 500) &&
+        isOptionalString(data, 'details', 0, 1000) &&
+        isOptionalMap(data, 'metadata', 20) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return hasRequiredFields(data, ['name', 'salePrice', 'totalStock', 'reservedStock', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 30 &&
+        isValidString(data.name, 1, 160) &&
+        isNonNegInt(data.salePrice) &&
+        isOptionalNonNegInt(data, 'promoPrice') &&
+        isNonNegInt(data.totalStock) &&
+        isNonNegInt(data.reservedStock) &&
+        data.reservedStock <= data.totalStock &&
+        isOptionalBool(data, 'active') &&
+        isOptionalString(data, 'status', 1, 30) &&
+        isOptionalString(data, 'brand', 0, 80) &&
+        isOptionalString(data, 'category', 0, 80) &&
+        isOptionalString(data, 'subcategory', 0, 80) &&
+        isOptionalString(data, 'gender', 0, 40) &&
+        isOptionalString(data, 'reference', 0, 80) &&
+        isOptionalString(data, 'skuPrefix', 0, 60) &&
+        isOptionalString(data, 'sizeType', 0, 40) &&
+        isOptionalString(data, 'description', 0, 2000) &&
+        isOptionalString(data, 'storeId', 1, 64) &&
+        isOptionalList(data, 'tags', 30) &&
+        isOptionalList(data, 'imageUrls', 10) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSellerProductStockUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['totalStock', 'reservedStock', 'updatedAt']) &&
+        isValidProduct(request.resource.data);
+    }
+
+    function isValidVariant(data) {
+      return hasRequiredFields(data, ['stock', 'reservedStock', 'updatedAt']) &&
+        data.keys().size() <= 30 &&
+        isNonNegInt(data.stock) &&
+        isNonNegInt(data.reservedStock) &&
+        data.reservedStock <= data.stock &&
+        (!('status' in data) || data.status in ['active', 'out_of_stock', 'reserved', 'inactive', 'discontinued']) &&
+        isOptionalNonNegInt(data, 'salePriceOverride') &&
+        isOptionalNonNegInt(data, 'promoPriceOverride') &&
+        isOptionalNonNegInt(data, 'minStock') &&
+        isOptionalString(data, 'productId', 1, 128) &&
+        isOptionalString(data, 'sku', 0, 80) &&
+        isOptionalString(data, 'barcode', 0, 80) &&
+        isOptionalString(data, 'color', 0, 60) &&
+        isOptionalString(data, 'colorHex', 0, 20) &&
+        isOptionalString(data, 'size', 0, 40) &&
+        isOptionalMap(data, 'sizeMap', 10) &&
+        isOptionalString(data, 'imageUrl', 0, 500) &&
+        isOptionalTimestamp(data, 'createdAt') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSellerVariantStockUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['stock', 'reservedStock', 'status', 'updatedAt']) &&
+        (!('status' in request.resource.data) ||
+          request.resource.data.status in ['active', 'out_of_stock', 'reserved', 'inactive']) &&
+        isValidVariant(request.resource.data);
+    }
+
+    function isValidInventoryMovement(data) {
+      return hasRequiredFields(data, ['productId', 'variantId', 'type', 'performedByUid', 'createdAt']) &&
+        data.keys().size() <= 25 &&
+        isValidString(data.productId, 1, 128) &&
+        isValidString(data.variantId, 1, 128) &&
+        isValidString(data.type, 1, 50) &&
+        data.performedByUid == request.auth.uid &&
+        (!('quantityDelta' in data) || data.quantityDelta is int) &&
+        isOptionalNonNegInt(data, 'quantity') &&
+        isOptionalNonNegInt(data, 'previousStock') &&
+        isOptionalNonNegInt(data, 'newStock') &&
+        isOptionalString(data, 'sku', 0, 80) &&
+        isOptionalString(data, 'reason', 0, 300) &&
+        isOptionalString(data, 'referenceId', 0, 128) &&
+        isOptionalString(data, 'referenceType', 0, 50) &&
+        isOptionalString(data, 'performedByName', 0, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return hasRequiredFields(data, ['sellerUid', 'netTotal', 'status', 'items', 'createdAt']) &&
+        data.keys().size() <= 30 &&
+        isValidString(data.sellerUid, 1, 128) &&
+        isNonNegInt(data.netTotal) &&
+        isOptionalNonNegInt(data, 'subtotal') &&
+        isOptionalNonNegInt(data, 'discountTotal') &&
+        isOptionalNonNegInt(data, 'taxTotal') &&
+        isOptionalNonNegInt(data, 'amountPaid') &&
+        isOptionalNonNegInt(data, 'changeGiven') &&
+        isOptionalNonNegInt(data, 'cashAmount') &&
+        isOptionalNonNegInt(data, 'transferAmount') &&
+        isOptionalNonNegInt(data, 'cardAmount') &&
+        data.status in ['completed', 'partially_returned', 'returned', 'exchanged', 'voided'] &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 200 &&
+        isOptionalList(data, 'payments', 20) &&
+        isOptionalString(data, 'saleNumber', 0, 60) &&
+        isOptionalString(data, 'receiptNumber', 0, 60) &&
+        isOptionalString(data, 'sellerName', 0, 120) &&
+        isOptionalString(data, 'customerId', 0, 128) &&
+        isOptionalString(data, 'customerName', 0, 150) &&
+        isOptionalString(data, 'paymentMethod', 0, 40) &&
+        isOptionalString(data, 'cashSessionId', 0, 128) &&
+        isOptionalString(data, 'notes', 0, 500) &&
+        isOptionalString(data, 'storeId', 1, 64) &&
+        isOptionalBool(data, 'financialsSynced') &&
+        data.createdAt is timestamp &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidSellerSaleReturnUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'updatedAt']) &&
+        resource.data.status in ['completed', 'partially_returned'] &&
+        request.resource.data.status in ['partially_returned', 'returned'] &&
+        isValidSale(request.resource.data);
+    }
+
+    function isValidReturnExchange(data) {
+      return hasRequiredFields(data, ['saleId', 'type', 'performedByUid', 'createdAt']) &&
+        data.keys().size() <= 25 &&
+        isValidString(data.saleId, 1, 128) &&
+        data.type in ['return', 'exchange', 'partial_return'] &&
+        data.performedByUid == request.auth.uid &&
+        isOptionalNonNegInt(data, 'refundAmount') &&
+        (!('differenceAmount' in data) || data.differenceAmount is int) &&
+        isOptionalList(data, 'returnedItems', 200) &&
+        isOptionalList(data, 'exchangedItems', 200) &&
+        isOptionalList(data, 'items', 200) &&
+        isOptionalString(data, 'reason', 0, 500) &&
+        isOptionalString(data, 'notes', 0, 500) &&
+        isOptionalString(data, 'performedByName', 0, 120) &&
+        isOptionalString(data, 'customerId', 0, 128) &&
+        isOptionalString(data, 'cashSessionId', 0, 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return hasRequiredFields(data, ['createdAt', 'updatedAt']) &&
+        data.keys().size() <= 25 &&
+        (
+          ('fullName' in data && isValidString(data.fullName, 1, 150)) ||
+          ('name' in data && isValidString(data.name, 1, 150))
+        ) &&
+        isOptionalString(data, 'phone', 0, 30) &&
+        isOptionalEmail(data, 'email') &&
+        isOptionalString(data, 'documentNumber', 0, 40) &&
+        isOptionalString(data, 'address', 0, 250) &&
+        isOptionalString(data, 'notes', 0, 1000) &&
+        isOptionalNonNegInt(data, 'totalPurchases') &&
+        isOptionalNonNegInt(data, 'creditBalance') &&
+        isOptionalBool(data, 'active') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLayaway(data) {
+      return hasRequiredFields(data, ['customerId', 'totalAmount', 'paidAmount', 'remainingAmount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 25 &&
+        isValidString(data.customerId, 1, 128) &&
+        isNonNegInt(data.totalAmount) &&
+        isNonNegInt(data.paidAmount) &&
+        data.paidAmount <= data.totalAmount &&
+        isNonNegInt(data.remainingAmount) &&
+        data.status in ['active', 'completed', 'cancelled', 'expired'] &&
+        isOptionalString(data, 'customerName', 0, 150) &&
+        isOptionalString(data, 'createdByUid', 1, 128) &&
+        isOptionalString(data, 'saleId', 0, 128) &&
+        isOptionalString(data, 'notes', 0, 500) &&
+        isOptionalList(data, 'items', 100) &&
+        isOptionalList(data, 'payments', 200) &&
+        isOptionalTimestamp(data, 'dueDate') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCredit(data) {
+      return hasRequiredFields(data, ['customerId', 'totalAmount', 'paidAmount', 'remainingAmount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().size() <= 25 &&
+        isValidString(data.customerId, 1, 128) &&
+        isNonNegInt(data.totalAmount) &&
+        isNonNegInt(data.paidAmount) &&
+        data.paidAmount <= data.totalAmount &&
+        isNonNegInt(data.remainingAmount) &&
+        data.status in ['active', 'paid', 'overdue', 'cancelled', 'defaulted'] &&
+        isOptionalString(data, 'customerName', 0, 150) &&
+        isOptionalString(data, 'createdByUid', 1, 128) &&
+        isOptionalString(data, 'saleId', 0, 128) &&
+        isOptionalString(data, 'notes', 0, 500) &&
+        isOptionalList(data, 'payments', 200) &&
+        isOptionalTimestamp(data, 'dueDate') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCashSession(data) {
+      return hasRequiredFields(data, ['openedByUid', 'status', 'openingBalance', 'openedAt']) &&
+        data.keys().size() <= 30 &&
+        isValidString(data.openedByUid, 1, 128) &&
+        data.status in ['open', 'closed'] &&
+        isNonNegInt(data.openingBalance) &&
+        data.openedAt is timestamp &&
+        isOptionalString(data, 'openedByName', 0, 120) &&
+        isOptionalString(data, 'closedByUid', 0, 128) &&
+        isOptionalString(data, 'closedByName', 0, 120) &&
+        isOptionalTimestamp(data, 'closedAt') &&
+        isOptionalNonNegInt(data, 'expectedBalance') &&
+        isOptionalNonNegInt(data, 'actualBalance') &&
+        (!('difference' in data) || data.difference == null || data.difference is int) &&
+        isOptionalNonNegInt(data, 'cashSalesTotal') &&
+        isOptionalNonNegInt(data, 'transferSalesTotal') &&
+        isOptionalNonNegInt(data, 'cardSalesTotal') &&
+        isOptionalNonNegInt(data, 'expensesTotal') &&
+        isOptionalList(data, 'movements', 500) &&
+        isOptionalString(data, 'notes', 0, 500) &&
+        isOptionalTimestamp(data, 'createdAt') &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // =========================================================================
+    // 1. Users & Roles (PII Protected; Strict Bootstrap & Owner-Only Management)
+    // =========================================================================
+
+    match /users/{uid} {
+      // Owners can read all staff profiles; sellers can ONLY read their own profile.
+      allow read: if isOwner() || isSelf(uid);
+
+      // First owner may bootstrap their own profile ONLY before stores/main exists.
+      // After bootstrap, ONLY an existing active owner can create staff profiles.
+      allow create: if isValidUser(request.resource.data) && (
+        isOwner() ||
+        (
+          isBootstrapWindow() &&
+          isSelf(uid) &&
+          request.resource.data.role == 'owner' &&
+          request.resource.data.active == true
+        )
+      );
+
+      // Sellers can NEVER modify their own role, active status, or permissions.
+      allow update: if isOwner() &&
+        isValidUser(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+
+      // Owners may delete other user profiles (prevent accidental self-deletion).
+      allow delete: if isOwner() && !isSelf(uid);
+    }
+
+    // =========================================================================
+    // 2. Store Settings (Single Store 'main', Ready for Scaling)
+    // =========================================================================
+
+    match /stores/{storeId} {
+      // Any authenticated user can get stores/main (for onboarding detection, size system & receipt info);
+      // owners can get any store document.
+      allow get: if (isAuthenticated() && storeId == 'main') || isOwner();
+      allow list: if isOwner();
+
+      // Initial creation of stores/main allowed once by the bootstrapped owner.
+      allow create: if storeId == 'main' &&
+        !exists(/databases/$(database)/documents/stores/main) &&
+        isOwnerOrBootstrapping() &&
+        isValidStore(request.resource.data);
+
+      allow update: if isOwner() &&
+        isValidStore(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 3. STRICT FINANCIAL ISOLATION (Owner-Only — Zero Seller Access)
+    // =========================================================================
+
+    match /variant_costs/{variantId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidVariantCost(request.resource.data);
+      allow update: if isOwner() &&
+        isValidVariantCost(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isOwner();
+    }
+
+    match /sale_financials/{saleId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidSaleFinancial(request.resource.data);
+      allow update: if isOwner() &&
+        isValidSaleFinancial(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'saleId']);
+      allow delete: if isOwner();
+    }
+
+    match /suppliers/{supplierId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidSupplier(request.resource.data);
+      allow update: if isOwner() &&
+        isValidSupplier(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isOwner();
+    }
+
+    match /purchases/{purchaseId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidPurchase(request.resource.data);
+      allow update: if isOwner() &&
+        isValidPurchase(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isOwner();
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidExpense(request.resource.data);
+      allow update: if isOwner() &&
+        isValidExpense(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isOwner();
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidAuditLog(request.resource.data);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 4. Operational Catalog (Products & Variants)
+    // =========================================================================
+
+    match /products/{productId} {
+      allow read: if isActiveUser();
+
+      allow create: if isOwner() && isValidProduct(request.resource.data);
+
+      allow update: if (
+        isOwner() &&
+        isValidProduct(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt'])
+      ) || (
+        isSeller() &&
+        isValidSellerProductStockUpdate()
+      );
+
+      allow delete: if isOwner();
+
+      match /variants/{variantId} {
+        allow read: if isActiveUser();
+
+        // Enforce parent product existence to prevent orphaned variants.
+        allow create: if isOwner() &&
+          exists(/databases/$(database)/documents/products/$(productId)) &&
+          isValidVariant(request.resource.data);
+
+        allow update: if (
+          isOwner() &&
+          isValidVariant(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt'])
+        ) || (
+          isSeller() &&
+          isValidSellerVariantStockUpdate()
+        );
+
+        allow delete: if isOwner();
+      }
+    }
+
+    // =========================================================================
+    // 5. Immutable Operational Ledgers (Inventory Movements, Sales, Returns)
+    // =========================================================================
+
+    match /inventory_movements/{movementId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() &&
+        request.resource.data.performedByUid == request.auth.uid &&
+        isValidInventoryMovement(request.resource.data);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /sales/{saleId} {
+      allow read: if isActiveUser();
+
+      // Active users create sales attributed to themselves; sellers cannot pre-set financialsSynced: true.
+      allow create: if isActiveUser() &&
+        request.resource.data.sellerUid == request.auth.uid &&
+        (isOwner() || !('financialsSynced' in request.resource.data) || request.resource.data.financialsSynced == false) &&
+        isValidSale(request.resource.data);
+
+      // Owner can sync financials or update status; authorized seller can ONLY update status on return.
+      allow update: if (
+        isOwner() &&
+        isValidSale(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'sellerUid'])
+      ) || (
+        isSeller() &&
+        hasPermission('canProcessReturns') &&
+        isValidSellerSaleReturnUpdate()
+      );
+
+      allow delete: if false;
+    }
+
+    match /returns_exchanges/{docId} {
+      allow read: if isActiveUser();
+
+      // Owner or seller with permissions.canProcessReturns == true.
+      allow create: if hasPermission('canProcessReturns') &&
+        request.resource.data.performedByUid == request.auth.uid &&
+        isValidReturnExchange(request.resource.data);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 6. Customers, Layaways, Credits, and Cash Sessions
+    // =========================================================================
+
+    match /customers/{customerId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() && isValidCustomer(request.resource.data);
+      allow update: if isActiveUser() &&
+        isValidCustomer(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isOwner();
+    }
+
+    match /layaways/{layawayId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() && isValidLayaway(request.resource.data);
+      allow update: if isActiveUser() &&
+        isValidLayaway(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'customerId']);
+      allow delete: if false;
+    }
+
+    match /credits/{creditId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() && isValidCredit(request.resource.data);
+      allow update: if isActiveUser() &&
+        isValidCredit(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'customerId']);
+      allow delete: if false;
+    }
+
+    match /cash_sessions/{sessionId} {
+      allow read: if isOwner() || (
+        isSeller() &&
+        resource.data.openedByUid == request.auth.uid &&
+        resource.data.status == 'open'
+      );
+
+      allow create: if isValidCashSession(request.resource.data) && (
+        isOwner() ||
+        (
+          sellerCanManageCash() &&
+          request.resource.data.openedByUid == request.auth.uid &&
+          request.resource.data.status == 'open'
+        )
+      );
+
+      allow update: if isValidCashSession(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'openedByUid', 'openedAt', 'openingBalance']) && (
+          isOwner() ||
+          (
+            sellerCanManageCash() &&
+            resource.data.openedByUid == request.auth.uid &&
+            resource.data.status == 'open'
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 7. Default Deny Everything Else
+    // =========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

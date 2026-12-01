@@ -1,0 +1,27 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "tommy-store-col",
+          "appId": "1:121113987988:android:e247804a809cf02af25d81",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "tommy-store-col",
+          "configurations": {
+            "android": "1:121113987988:android:e247804a809cf02af25d81",
+            "web": "1:121113987988:web:8c44c7c4d0252aabf25d81",
+            "windows": "1:121113987988:web:1b9a0c2a692b32fef25d81"
+          }
+        }
+      }
+    }
+  }
+}
