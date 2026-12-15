@@ -64,17 +64,18 @@ class AuthRepository {
 
   Future<void> signOut() => _auth.signOut();
 
-  /// Crea una cuenta de vendedor en Firebase Auth usando una instancia secundaria
-  /// de FirebaseApp para NO cerrar la sesión activa del dueño, y luego registra
-  /// su perfil y permisos en `users/{newUid}` bajo las reglas del dueño.
-  Future<void> createSellerAccount({
+  /// Crea una cuenta nueva (Dueño o Vendedor) en Firebase Auth usando una instancia
+  /// secundaria de FirebaseApp para NO cerrar la sesión activa del dueño, y registra
+  /// su perfil y permisos en `users/{newUid}`.
+  Future<void> createStaffAccount({
     required String fullName,
     required String email,
     required String password,
+    required UserRole role,
     String? phone,
     required UserPermissions permissions,
   }) async {
-    const secondaryAppName = 'sellerProvisioningApp';
+    const secondaryAppName = 'staffProvisioningApp';
     FirebaseApp? secondaryApp;
     try {
       secondaryApp = await Firebase.initializeApp(
@@ -88,18 +89,20 @@ class AuthRepository {
       );
       final newUid = credential.user!.uid;
 
-      final seller = AppUser(
+      final staff = AppUser(
         uid: newUid,
         email: email.trim(),
         fullName: fullName.trim(),
-        role: UserRole.seller,
+        role: role,
         active: true,
-        permissions: permissions,
+        permissions: role == UserRole.owner
+            ? const UserPermissions.ownerAll()
+            : permissions,
         phone: phone,
         storeId: 'main',
       );
 
-      await _usersCol.doc(newUid).set(seller.toCreateMap());
+      await _usersCol.doc(newUid).set(staff.toCreateMap());
       await secondaryAuth.signOut();
     } finally {
       if (secondaryApp != null) {
@@ -108,15 +111,84 @@ class AuthRepository {
     }
   }
 
-  /// Actualiza estado activo y permisos de un vendedor (solo permitido al dueño en Firestore).
+  /// Compatibilidad: crea cuenta con rol Vendedor.
+  Future<void> createSellerAccount({
+    required String fullName,
+    required String email,
+    required String password,
+    String? phone,
+    required UserPermissions permissions,
+  }) {
+    return createStaffAccount(
+      fullName: fullName,
+      email: email,
+      password: password,
+      role: UserRole.seller,
+      phone: phone,
+      permissions: permissions,
+    );
+  }
+
+  /// Habilita una cuenta que YA existe en Firebase Authentication registrando su
+  /// documento `users/{uid}` con rol Dueño o Vendedor (solo permitido a un Dueño activo).
+  Future<void> activateExistingAccountByUid({
+    required String uid,
+    required String fullName,
+    required String email,
+    required UserRole role,
+    String? phone,
+    required UserPermissions permissions,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) {
+      throw ArgumentError('El código UID es obligatorio.');
+    }
+
+    final docRef = _usersCol.doc(cleanUid);
+    final existing = await docRef.get();
+    final effectivePermissions = role == UserRole.owner
+        ? const UserPermissions.ownerAll()
+        : permissions;
+
+    if (existing.exists) {
+      await docRef.update({
+        'email': email.trim(),
+        'fullName': fullName.trim(),
+        'role': role.id,
+        'active': true,
+        'permissions': effectivePermissions.toMap(),
+        if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      final user = AppUser(
+        uid: cleanUid,
+        email: email.trim(),
+        fullName: fullName.trim(),
+        role: role,
+        active: true,
+        permissions: effectivePermissions,
+        phone: phone,
+        storeId: 'main',
+      );
+      await docRef.set(user.toCreateMap());
+    }
+  }
+
+  /// Actualiza rol, estado activo y permisos de un usuario (solo Dueño en Firestore).
   Future<void> updateUserPermissions({
     required String uid,
     required bool active,
     required UserPermissions permissions,
+    UserRole? role,
   }) {
+    final effectivePermissions = role == UserRole.owner
+        ? const UserPermissions.ownerAll()
+        : permissions;
     return _usersCol.doc(uid).update({
+      if (role != null) 'role': role.id,
       'active': active,
-      'permissions': permissions.toMap(),
+      'permissions': effectivePermissions.toMap(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
   }

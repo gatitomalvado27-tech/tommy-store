@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -264,10 +265,12 @@ class _AccessPendingScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final email = ref.watch(firebaseAuthUserProvider).asData?.value?.email ?? '';
+    final fbUser = ref.watch(firebaseAuthUserProvider).asData?.value;
+    final email = fbUser?.email ?? '';
+    final uid = fbUser?.uid ?? '';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Acceso no autorizado')),
+      appBar: AppBar(title: const Text('Acceso pendiente de activación')),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -277,17 +280,52 @@ class _AccessPendingScreen extends ConsumerWidget {
               const Icon(Icons.lock_person_outlined, size: 52),
               const SizedBox(height: 16),
               Text(
-                'Tu cuenta ($email) no está activa en esta tienda.',
+                'Tu cuenta ($email) aún no está activada en esta tienda.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
               Text(
-                'La tienda ya fue configurada por el propietario. Inicia sesión con la cuenta del dueño o pídele que habilite tu usuario desde "Usuarios y Permisos".',
+                'Envía tu código UID al administrador actual para que te habilite como Dueño o Vendedor desde "Más → Usuarios y Permisos → Habilitar".',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              const SizedBox(height: 20),
+              if (uid.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceCream,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppColors.borderSand),
+                  ),
+                  child: SelectableText(
+                    uid,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: uid));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Código UID copiado al portapapeles.'),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy_outlined, size: 18),
+                  label: const Text('Copiar código UID'),
+                ),
+              ],
+              const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: () async {
                   await ref.read(authRepositoryProvider).signOut();
