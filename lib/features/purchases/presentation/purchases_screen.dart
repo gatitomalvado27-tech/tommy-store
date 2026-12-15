@@ -18,6 +18,7 @@ class PurchasesScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final suppliersAsync = ref.watch(suppliersStreamProvider);
     final purchasesAsync = ref.watch(purchasesStreamProvider);
+    final isOwner = ref.watch(isRealOwnerProvider);
 
     return DefaultTabController(
       length: 2,
@@ -101,6 +102,19 @@ class PurchasesScreen extends ConsumerWidget {
                                         fontSize: 15,
                                       ),
                                     ),
+                                    if (isOwner)
+                                      IconButton(
+                                        tooltip: 'Editar o eliminar compra',
+                                        onPressed: () => showDialog<void>(
+                                          context: context,
+                                          builder: (_) =>
+                                              _EditPurchaseDialog(purchase: p),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          size: 20,
+                                        ),
+                                      ),
                                   ],
                                 ),
                                 const SizedBox(height: 4),
@@ -608,6 +622,238 @@ class _RecordPurchaseDialogState extends ConsumerState<_RecordPurchaseDialog> {
                   },
             child: const Text('Guardar Compra'),
           ),
+      ],
+    );
+  }
+}
+
+class _EditPurchaseDialog extends ConsumerStatefulWidget {
+  const _EditPurchaseDialog({required this.purchase});
+
+  final PurchaseRecord purchase;
+
+  @override
+  ConsumerState<_EditPurchaseDialog> createState() =>
+      _EditPurchaseDialogState();
+}
+
+class _EditPurchaseDialogState extends ConsumerState<_EditPurchaseDialog> {
+  late final TextEditingController _invoiceCtrl;
+  late final TextEditingController _subtotalCtrl;
+  late final TextEditingController _freightCtrl;
+  late final TextEditingController _notesCtrl;
+  late String _status;
+  bool _saving = false;
+
+  static const _validStatuses = <String>[
+    'draft',
+    'ordered',
+    'received',
+    'partial',
+    'paid',
+    'cancelled',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.purchase;
+    _invoiceCtrl = TextEditingController(text: p.invoiceNumber);
+    _subtotalCtrl = TextEditingController(text: '${p.subtotal}');
+    _freightCtrl = TextEditingController(text: '${p.freightCost}');
+    _notesCtrl = TextEditingController(text: p.notes);
+    _status = _validStatuses.contains(p.status) ? p.status : 'received';
+  }
+
+  @override
+  void dispose() {
+    _invoiceCtrl.dispose();
+    _subtotalCtrl.dispose();
+    _freightCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  int _parseInt(TextEditingController c) =>
+      int.tryParse(c.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  Future<void> _deletePurchase() async {
+    final appUser = ref.read(currentAppUserProvider).asData?.value;
+    if (appUser == null || !appUser.isOwner) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Eliminar compra'),
+        content: Text(
+          '¿Seguro que deseas eliminar la compra de ${widget.purchase.supplierName} por ${CopFormatter.format(widget.purchase.totalAmount)}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.outOfStock),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(purchasesRepositoryProvider).deletePurchase(
+            purchaseId: widget.purchase.id,
+            performedByUid: appUser.uid,
+          );
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al eliminar compra: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final subtotal = _parseInt(_subtotalCtrl);
+    final freight = _parseInt(_freightCtrl);
+    final total = subtotal + freight;
+
+    return AlertDialog(
+      title: Text('Editar Compra · ${widget.purchase.supplierName}'),
+      content: SizedBox(
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _invoiceCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Número de factura'),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _subtotalCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Subtotal (COP)',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _freightCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Flete (COP)',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _status,
+                decoration: const InputDecoration(labelText: 'Estado'),
+                items: const [
+                  DropdownMenuItem(value: 'received', child: Text('Recibida')),
+                  DropdownMenuItem(value: 'paid', child: Text('Pagada')),
+                  DropdownMenuItem(value: 'partial', child: Text('Pago parcial')),
+                  DropdownMenuItem(value: 'ordered', child: Text('Ordenada')),
+                  DropdownMenuItem(value: 'draft', child: Text('Borrador')),
+                  DropdownMenuItem(value: 'cancelled', child: Text('Cancelada')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _status = v);
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                decoration: const InputDecoration(labelText: 'Observaciones'),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceCream,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppColors.borderSand),
+                ),
+                child: Text(
+                  'Total Compra: ${CopFormatter.format(total)}',
+                  style: tabularCurrencyStyle(context, fontSize: 13),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _saving ? null : _deletePurchase,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.outOfStock,
+                    side: const BorderSide(color: AppColors.outOfStock),
+                  ),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('Eliminar compra'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  final appUser =
+                      ref.read(currentAppUserProvider).asData?.value;
+                  if (appUser == null || !appUser.isOwner) return;
+                  setState(() => _saving = true);
+                  try {
+                    await ref.read(purchasesRepositoryProvider).updatePurchase(
+                          purchaseId: widget.purchase.id,
+                          invoiceNumber: _invoiceCtrl.text,
+                          subtotal: subtotal,
+                          freightCost: freight,
+                          status: _status,
+                          notes: _notesCtrl.text,
+                          performedByUid: appUser.uid,
+                        );
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    setState(() => _saving = false);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al guardar compra: $e')),
+                      );
+                    }
+                  }
+                },
+          child: const Text('Guardar'),
+        ),
       ],
     );
   }

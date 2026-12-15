@@ -73,6 +73,8 @@ class ReturnsRepository {
       _firestore.collection('products');
   CollectionReference<Map<String, dynamic>> get _movementsCol =>
       _firestore.collection('inventory_movements');
+  CollectionReference<Map<String, dynamic>> get _auditLogsCol =>
+      _firestore.collection('audit_logs');
 
   Stream<List<ReturnExchangeRecord>> watchReturns() {
     return _returnsCol
@@ -284,6 +286,52 @@ class ReturnsRepository {
         'createdAt': FieldValue.serverTimestamp(),
       });
     });
+  }
+
+  /// Edita montos o motivo de un cambio o devolución (SOLO DUEÑO).
+  Future<void> updateReturnExchange({
+    required String docId,
+    required int refundAmount,
+    required int differenceAmount,
+    required String reason,
+    required String performedByUid,
+  }) async {
+    final safeRefund = refundAmount < 0 ? 0 : refundAmount;
+    final batch = _firestore.batch();
+    batch.update(_returnsCol.doc(docId), {
+      'refundAmount': safeRefund,
+      'differenceAmount': differenceAmount,
+      'reason': reason.trim().isEmpty ? 'Cambio / devolución' : reason.trim(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_return_exchange',
+      'performedByUid': performedByUid,
+      'entityType': 'return_exchange',
+      'entityId': docId,
+      'summary':
+          'Devolución/cambio editado (Reembolso: $safeRefund, Dif: $differenceAmount)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  /// Elimina un registro de cambio o devolución (SOLO DUEÑO).
+  Future<void> deleteReturnExchange({
+    required String docId,
+    required String performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.delete(_returnsCol.doc(docId));
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'delete_return_exchange',
+      'performedByUid': performedByUid,
+      'entityType': 'return_exchange',
+      'entityId': docId,
+      'summary': 'Devolución/cambio eliminado por dueño',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 }
 

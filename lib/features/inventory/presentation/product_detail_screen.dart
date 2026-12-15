@@ -416,6 +416,26 @@ class ProductDetailScreen extends ConsumerWidget {
                                   ),
                                 ),
                                 StatusBadge.role('Solo Dueño'),
+                                if (isOwner && variants.isNotEmpty) ...[
+                                  const SizedBox(width: 4),
+                                  IconButton(
+                                    tooltip: 'Editar costo de adquisición',
+                                    constraints: const BoxConstraints(),
+                                    padding: const EdgeInsets.all(4),
+                                    onPressed: () => showDialog<void>(
+                                      context: context,
+                                      builder: (_) => _EditProductCostDialog(
+                                        product: product,
+                                        variants: variants,
+                                        initialCost: avgCost,
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.edit_outlined,
+                                      size: 18,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                             const SizedBox(height: 10),
@@ -1159,6 +1179,106 @@ class _EditProductDialogState extends ConsumerState<_EditProductDialog> {
                   }
                 },
           child: const Text('Guardar cambios'),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditProductCostDialog extends ConsumerStatefulWidget {
+  const _EditProductCostDialog({
+    required this.product,
+    required this.variants,
+    required this.initialCost,
+  });
+
+  final Product product;
+  final List<ProductVariant> variants;
+  final int initialCost;
+
+  @override
+  ConsumerState<_EditProductCostDialog> createState() =>
+      _EditProductCostDialogState();
+}
+
+class _EditProductCostDialogState
+    extends ConsumerState<_EditProductCostDialog> {
+  late final TextEditingController _costCtrl;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _costCtrl = TextEditingController(text: '${widget.initialCost}');
+  }
+
+  @override
+  void dispose() {
+    _costCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Editar Costo de Adquisición'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Producto: ${widget.product.name} (${widget.variants.length} variantes)',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _costCtrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(
+              labelText: 'Costo de adquisición (COP)',
+              prefixText: '\$ ',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  final appUser =
+                      ref.read(currentAppUserProvider).asData?.value;
+                  if (appUser == null || !appUser.isOwner) return;
+                  final cost = int.tryParse(
+                        _costCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
+                      ) ??
+                      0;
+                  setState(() => _saving = true);
+                  try {
+                    await ref
+                        .read(inventoryRepositoryProvider)
+                        .updateProductAcquisitionCost(
+                          productId: widget.product.id,
+                          variants: widget.variants,
+                          newCost: cost,
+                          performedByUid: appUser.uid,
+                        );
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    setState(() => _saving = false);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al guardar costo: $e')),
+                      );
+                    }
+                  }
+                },
+          child: const Text('Guardar costo'),
         ),
       ],
     );

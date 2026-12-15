@@ -43,6 +43,9 @@ class InventoryRepository {
   CollectionReference<Map<String, dynamic>> get _movementsCol =>
       _firestore.collection('inventory_movements');
 
+  CollectionReference<Map<String, dynamic>> get _auditLogsCol =>
+      _firestore.collection('audit_logs');
+
   Stream<List<Product>> watchProducts() {
     return _productsCol
         .orderBy('createdAt', descending: true)
@@ -301,6 +304,43 @@ class InventoryRepository {
       batch.delete(_variantCostsCol.doc(vDoc.id));
     }
     batch.delete(prodRef);
+    await batch.commit();
+  }
+
+  /// Actualiza el costo de adquisición (`variant_costs`) de todas las variantes
+  /// de un producto (SOLO DUEÑO) y registra trazabilidad en `audit_logs`.
+  Future<void> updateProductAcquisitionCost({
+    required String productId,
+    required List<ProductVariant> variants,
+    required int newCost,
+    required String performedByUid,
+  }) async {
+    final safeCost = newCost < 0 ? 0 : newCost;
+    final batch = _firestore.batch();
+    for (final v in variants) {
+      batch.set(
+        _variantCostsCol.doc(v.id),
+        {
+          'productId': productId,
+          'variantId': v.id,
+          'sku': v.sku,
+          'unitCost': safeCost,
+          'averageCost': safeCost,
+          'totalUnitCost': safeCost,
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    }
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_product_cost',
+      'performedByUid': performedByUid,
+      'entityType': 'product',
+      'entityId': productId,
+      'summary':
+          'Costo de adquisición actualizado a $safeCost COP (${variants.length} variantes)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
     await batch.commit();
   }
 

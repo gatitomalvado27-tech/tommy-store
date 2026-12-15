@@ -21,6 +21,8 @@ class SalesRepository {
       _firestore.collection('sale_financials');
   CollectionReference<Map<String, dynamic>> get _movementsCol =>
       _firestore.collection('inventory_movements');
+  CollectionReference<Map<String, dynamic>> get _auditLogsCol =>
+      _firestore.collection('audit_logs');
 
   Stream<List<SaleRecord>> watchRecentSales({int limit = 50}) {
     return _salesCol
@@ -255,5 +257,130 @@ class SalesRepository {
       customerName: customerName,
       createdAt: now,
     );
+  }
+
+  /// Edición financiera de una venta histórica + su `sale_financials` (SOLO DUEÑO).
+  Future<void> updateSaleAndFinancials({
+    required String saleId,
+    required String saleNumber,
+    required int subtotal,
+    required int discountTotal,
+    required int cashAmount,
+    required int transferAmount,
+    required int cardAmount,
+    required int totalCost,
+    required String status,
+    required String notes,
+    required String performedByUid,
+    required bool hasExistingFinancialDoc,
+    DateTime? originalSaleDate,
+  }) async {
+    final safeSubtotal = subtotal < 0 ? 0 : subtotal;
+    final safeDiscount = discountTotal.clamp(0, safeSubtotal);
+    final netTotal = safeSubtotal - safeDiscount;
+
+    final safeCash = cashAmount < 0 ? 0 : cashAmount;
+    final safeTransfer = transferAmount < 0 ? 0 : transferAmount;
+    final safeCard = cardAmount < 0 ? 0 : cardAmount;
+    final amountPaid = safeCash + safeTransfer + safeCard;
+    final changeGiven = (amountPaid - netTotal).clamp(0, 100000000);
+
+    final safeCost = totalCost < 0 ? 0 : totalCost;
+    final grossProfit = netTotal - safeCost;
+    final marginPercent = netTotal > 0 ? (grossProfit / netTotal) * 100.0 : 0.0;
+
+    final payments = <Map<String, dynamic>>[
+      if (safeCash > 0)
+        const SalePaymentEntry(method: 'cash', label: 'Efectivo', amount: 0)
+            .toMap()
+          ..['amount'] = safeCash,
+      if (safeTransfer > 0)
+        const SalePaymentEntry(
+          method: 'transfer',
+          label: 'Transferencia / Nequi',
+          amount: 0,
+        ).toMap()
+          ..['amount'] = safeTransfer,
+      if (safeCard > 0)
+        const SalePaymentEntry(method: 'card', label: 'Tarjeta', amount: 0)
+            .toMap()
+          ..['amount'] = safeCard,
+    ];
+    final paymentMethod = payments.length > 1
+        ? 'mixed'
+        : (payments.isNotEmpty ? payments.first['method'] as String : 'cash');
+
+    final batch = _firestore.batch();
+    batch.update(_salesCol.doc(saleId), {
+      'subtotal': safeSubtotal,
+      'discountTotal': safeDiscount,
+      'netTotal': netTotal,
+      'amountPaid': amountPaid,
+      'changeGiven': changeGiven,
+      'cashAmount': safeCash,
+      'transferAmount': safeTransfer,
+      'cardAmount': safeCard,
+      'paymentMethod': paymentMethod,
+      'payments': payments,
+      'status': status,
+      'notes': notes.trim(),
+      'financialsSynced': true,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    if (hasExistingFinancialDoc) {
+      batch.update(_saleFinancialsCol.doc(saleId), {
+        'netRevenue': netTotal,
+        'totalCost': safeCost,
+        'grossProfit': grossProfit,
+        'marginPercent': marginPercent,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      batch.set(_saleFinancialsCol.doc(saleId), {
+        'saleId': saleId,
+        'netRevenue': netTotal,
+        'totalCost': safeCost,
+        'grossProfit': grossProfit,
+        'marginPercent': marginPercent,
+        'saleDate': originalSaleDate != null
+            ? Timestamp.fromDate(originalSaleDate)
+            : FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_sale_financial',
+      'performedByUid': performedByUid,
+      'entityType': 'sale',
+      'entityId': saleId,
+      'summary':
+          'Venta $saleNumber editada (Neto: $netTotal, CMV: $safeCost)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+  }
+
+  /// Elimina una venta y su documento financiero asociado (SOLO DUEÑO).
+  Future<void> deleteSaleAndFinancials({
+    required String saleId,
+    required String saleNumber,
+    required String performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.delete(_salesCol.doc(saleId));
+    batch.delete(_saleFinancialsCol.doc(saleId));
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'delete_sale',
+      'performedByUid': performedByUid,
+      'entityType': 'sale',
+      'entityId': saleId,
+      'summary': 'Venta $saleNumber eliminada por dueño',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 }

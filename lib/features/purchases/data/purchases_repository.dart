@@ -56,6 +56,7 @@ class PurchaseRecord {
     required this.totalAmount,
     required this.status,
     required this.items,
+    this.notes = '',
     this.purchaseDate,
   });
 
@@ -68,6 +69,7 @@ class PurchaseRecord {
   final int totalAmount;
   final String status;
   final List<Map<String, dynamic>> items;
+  final String notes;
   final DateTime? purchaseDate;
 
   factory PurchaseRecord.fromFirestore(
@@ -87,6 +89,7 @@ class PurchaseRecord {
               ?.map((e) => Map<String, dynamic>.from(e as Map))
               .toList() ??
           const [],
+      notes: (d['notes'] as String?) ?? '',
       purchaseDate: (d['purchaseDate'] as Timestamp?)?.toDate() ??
           (d['createdAt'] as Timestamp?)?.toDate(),
     );
@@ -110,6 +113,8 @@ class PurchasesRepository {
       _firestore.collection('variant_costs');
   CollectionReference<Map<String, dynamic>> get _movementsCol =>
       _firestore.collection('inventory_movements');
+  CollectionReference<Map<String, dynamic>> get _auditLogsCol =>
+      _firestore.collection('audit_logs');
 
   Stream<List<Supplier>> watchSuppliers() {
     return _suppliersCol
@@ -299,6 +304,60 @@ class PurchasesRepository {
         'createdAt': FieldValue.serverTimestamp(),
       });
     });
+  }
+
+  /// Edita una compra histórica (SOLO DUEÑO).
+  Future<void> updatePurchase({
+    required String purchaseId,
+    required String invoiceNumber,
+    required int subtotal,
+    required int freightCost,
+    required String status,
+    required String notes,
+    required String performedByUid,
+  }) async {
+    final safeSubtotal = subtotal < 0 ? 0 : subtotal;
+    final safeFreight = freightCost < 0 ? 0 : freightCost;
+    final totalAmount = safeSubtotal + safeFreight;
+
+    final batch = _firestore.batch();
+    batch.update(_purchasesCol.doc(purchaseId), {
+      'invoiceNumber': invoiceNumber.trim(),
+      'subtotal': safeSubtotal,
+      'freightCost': safeFreight,
+      'totalAmount': totalAmount,
+      'status': status,
+      'notes': notes.trim(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_purchase',
+      'performedByUid': performedByUid,
+      'entityType': 'purchase',
+      'entityId': purchaseId,
+      'summary':
+          'Compra editada (Fact: ${invoiceNumber.trim()}, Total: $totalAmount)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  /// Elimina una compra histórica (SOLO DUEÑO).
+  Future<void> deletePurchase({
+    required String purchaseId,
+    required String performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.delete(_purchasesCol.doc(purchaseId));
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'delete_purchase',
+      'performedByUid': performedByUid,
+      'entityType': 'purchase',
+      'entityId': purchaseId,
+      'summary': 'Compra eliminada por dueño',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 }
 

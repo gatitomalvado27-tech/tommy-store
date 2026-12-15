@@ -118,5 +118,33 @@ void main() {
       expect(expectedCash, equals(405000));
       expect(difference, equals(-5000));
     });
+
+    test('Edición financiera de venta recalcula neto, utilidad bruta y margen', () {
+      const subtotal = 150000;
+      const discount = 30000;
+      final safeDiscount = discount.clamp(0, subtotal);
+      final netTotal = subtotal - safeDiscount; // 120.000
+      const editedCogs = 72000;
+      final grossProfit = netTotal - editedCogs; // 48.000
+      final marginPct = netTotal > 0 ? (grossProfit / netTotal) * 100.0 : 0.0;
+
+      expect(netTotal, equals(120000));
+      expect(grossProfit, equals(48000));
+      expect(marginPct, equals(40.0));
+    });
+
+    test('Edición de sesión de caja recalcula esperado y diferencia al corregir base', () {
+      const editedOpening = 120000;
+      const editedCashSales = 240000;
+      const editedCashExpenses = 40000;
+      final expectedBalance =
+          (editedOpening + editedCashSales - editedCashExpenses)
+              .clamp(0, 1000000000); // 320.000
+      const actualBalance = 325000;
+      final difference = actualBalance - expectedBalance; // +5.000 sobrante
+
+      expect(expectedBalance, equals(320000));
+      expect(difference, equals(5000));
+    });
   });
 }

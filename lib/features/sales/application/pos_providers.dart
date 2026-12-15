@@ -12,7 +12,7 @@ final salesRepositoryProvider = Provider<SalesRepository>(
 final recentSalesStreamProvider = StreamProvider<List<SaleRecord>>((ref) {
   final fbUser = ref.watch(firebaseAuthUserProvider).asData?.value;
   if (fbUser == null) return Stream.value(const []);
-  return ref.watch(salesRepositoryProvider).watchRecentSales();
+  return ref.watch(salesRepositoryProvider).watchRecentSales(limit: 200);
 });
 
 class PosCartState {

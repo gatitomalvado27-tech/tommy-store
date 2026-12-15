@@ -16,6 +16,7 @@ class LayawayRecord {
     required this.status,
     required this.items,
     required this.payments,
+    this.notes = '',
     this.dueDate,
     this.createdAt,
   });
@@ -29,6 +30,7 @@ class LayawayRecord {
   final String status; // 'active' | 'completed' | 'cancelled' | 'expired'
   final List<Map<String, dynamic>> items;
   final List<Map<String, dynamic>> payments;
+  final String notes;
   final DateTime? dueDate;
   final DateTime? createdAt;
 
@@ -55,6 +57,7 @@ class LayawayRecord {
               ?.map((e) => Map<String, dynamic>.from(e as Map))
               .toList() ??
           const [],
+      notes: (d['notes'] as String?) ?? '',
       dueDate: (d['dueDate'] as Timestamp?)?.toDate(),
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
     );
@@ -130,6 +133,8 @@ class LayawaysCreditsRepository {
       _firestore.collection('products');
   CollectionReference<Map<String, dynamic>> get _movementsCol =>
       _firestore.collection('inventory_movements');
+  CollectionReference<Map<String, dynamic>> get _auditLogsCol =>
+      _firestore.collection('audit_logs');
 
   Stream<List<LayawayRecord>> watchLayaways() {
     return _layawaysCol
@@ -415,6 +420,141 @@ class LayawaysCreditsRepository {
       ],
       'updatedAt': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// Edita montos, estado o notas de un apartado (SOLO DUEÑO).
+  Future<void> updateLayaway({
+    required String layawayId,
+    required int totalAmount,
+    required int paidAmount,
+    required String status,
+    required String notes,
+    required String performedByUid,
+  }) async {
+    final safeTotal = totalAmount < 0 ? 0 : totalAmount;
+    final safePaid = paidAmount.clamp(0, safeTotal);
+    final remaining = safeTotal - safePaid;
+
+    final batch = _firestore.batch();
+    batch.update(_layawaysCol.doc(layawayId), {
+      'totalAmount': safeTotal,
+      'paidAmount': safePaid,
+      'remainingAmount': remaining,
+      'status': status,
+      'notes': notes.trim(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_layaway',
+      'performedByUid': performedByUid,
+      'entityType': 'layaway',
+      'entityId': layawayId,
+      'summary':
+          'Apartado editado (Total: $safeTotal, Abonado: $safePaid, Saldo: $remaining)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  /// Elimina un apartado liberando stock reservado si estaba activo (SOLO DUEÑO).
+  Future<void> deleteLayaway({
+    required LayawayRecord layaway,
+    required String performedByUid,
+  }) async {
+    final firstItem = layaway.items.isNotEmpty ? layaway.items.first : null;
+    final prodId = firstItem?['productId'] as String?;
+    final varId = firstItem?['variantId'] as String?;
+    final qty = (firstItem?['qty'] as num?)?.toInt() ?? 1;
+
+    await _firestore.runTransaction((tx) async {
+      DocumentSnapshot<Map<String, dynamic>>? pSnap;
+      DocumentSnapshot<Map<String, dynamic>>? vSnap;
+      if (layaway.status == 'active' &&
+          prodId != null &&
+          prodId.isNotEmpty &&
+          varId != null &&
+          varId.isNotEmpty) {
+        pSnap = await tx.get(_productsCol.doc(prodId));
+        vSnap = await tx.get(
+          _productsCol.doc(prodId).collection('variants').doc(varId),
+        );
+      }
+
+      if (pSnap != null && pSnap.exists && vSnap != null && vSnap.exists) {
+        final vRes = (vSnap.data()!['reservedStock'] as num?)?.toInt() ?? 0;
+        final pRes = (pSnap.data()!['reservedStock'] as num?)?.toInt() ?? 0;
+        tx.update(_productsCol.doc(prodId!).collection('variants').doc(varId!), {
+          'reservedStock': (vRes - qty).clamp(0, 100000000),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        tx.update(_productsCol.doc(prodId), {
+          'reservedStock': (pRes - qty).clamp(0, 100000000),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.delete(_layawaysCol.doc(layaway.id));
+      tx.set(_auditLogsCol.doc(), {
+        'action': 'delete_layaway',
+        'performedByUid': performedByUid,
+        'entityType': 'layaway',
+        'entityId': layaway.id,
+        'summary': 'Apartado de ${layaway.customerName} eliminado por dueño',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Edita montos, estado o notas de un crédito (SOLO DUEÑO).
+  Future<void> updateCredit({
+    required String creditId,
+    required int totalAmount,
+    required int paidAmount,
+    required String status,
+    required String notes,
+    required String performedByUid,
+  }) async {
+    final safeTotal = totalAmount < 0 ? 0 : totalAmount;
+    final safePaid = paidAmount.clamp(0, safeTotal);
+    final remaining = safeTotal - safePaid;
+
+    final batch = _firestore.batch();
+    batch.update(_creditsCol.doc(creditId), {
+      'totalAmount': safeTotal,
+      'paidAmount': safePaid,
+      'remainingAmount': remaining,
+      'status': status,
+      'notes': notes.trim(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_credit',
+      'performedByUid': performedByUid,
+      'entityType': 'credit',
+      'entityId': creditId,
+      'summary':
+          'Crédito editado (Total: $safeTotal, Pagado: $safePaid, Saldo: $remaining)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  /// Elimina un crédito histórico (SOLO DUEÑO).
+  Future<void> deleteCredit({
+    required String creditId,
+    required String performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.delete(_creditsCol.doc(creditId));
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'delete_credit',
+      'performedByUid': performedByUid,
+      'entityType': 'credit',
+      'entityId': creditId,
+      'summary': 'Crédito eliminado por dueño',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 }
 

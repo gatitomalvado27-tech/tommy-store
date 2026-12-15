@@ -176,6 +176,8 @@ class AccountingRepository {
       _firestore.collection('cash_sessions');
   CollectionReference<Map<String, dynamic>> get _salesCol =>
       _firestore.collection('sales');
+  CollectionReference<Map<String, dynamic>> get _auditLogsCol =>
+      _firestore.collection('audit_logs');
 
   Stream<List<ExpenseRecord>> watchExpenses() {
     return _expensesCol
@@ -235,8 +237,10 @@ class AccountingRepository {
     required String description,
     required String paymentMethod,
     String notes = '',
-  }) {
-    return _expensesCol.doc(expenseId).update({
+    String? performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.update(_expensesCol.doc(expenseId), {
       'category': category,
       'amount': amount,
       'description': description.trim(),
@@ -244,10 +248,36 @@ class AccountingRepository {
       'notes': notes.trim(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
+    if (performedByUid != null && performedByUid.isNotEmpty) {
+      batch.set(_auditLogsCol.doc(), {
+        'action': 'edit_expense',
+        'performedByUid': performedByUid,
+        'entityType': 'expense',
+        'entityId': expenseId,
+        'summary': 'Gasto "$category" editado a $amount COP',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
   }
 
-  Future<void> deleteExpense(String expenseId) {
-    return _expensesCol.doc(expenseId).delete();
+  Future<void> deleteExpense(
+    String expenseId, {
+    String? performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.delete(_expensesCol.doc(expenseId));
+    if (performedByUid != null && performedByUid.isNotEmpty) {
+      batch.set(_auditLogsCol.doc(), {
+        'action': 'delete_expense',
+        'performedByUid': performedByUid,
+        'entityType': 'expense',
+        'entityId': expenseId,
+        'summary': 'Gasto eliminado por dueño',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
   }
 
   Future<void> openCashSession({
@@ -300,6 +330,76 @@ class AccountingRepository {
       'notes': notes.trim(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// Edita cualquier cifra o nota de una sesión o cierre de caja (SOLO DUEÑO).
+  Future<void> updateCashSession({
+    required String sessionId,
+    required int openingBalance,
+    required int cashSalesTotal,
+    required int transferSalesTotal,
+    required int cardSalesTotal,
+    required int expensesTotal,
+    required int? actualBalance,
+    required bool isClosed,
+    required String notes,
+    required String performedByUid,
+  }) async {
+    final safeOpening = openingBalance < 0 ? 0 : openingBalance;
+    final safeCash = cashSalesTotal < 0 ? 0 : cashSalesTotal;
+    final safeTransfer = transferSalesTotal < 0 ? 0 : transferSalesTotal;
+    final safeCard = cardSalesTotal < 0 ? 0 : cardSalesTotal;
+    final safeExpenses = expensesTotal < 0 ? 0 : expensesTotal;
+    final expectedBalance =
+        (safeOpening + safeCash - safeExpenses).clamp(0, 1000000000);
+    final safeActual =
+        actualBalance == null ? null : (actualBalance < 0 ? 0 : actualBalance);
+
+    final updates = <String, dynamic>{
+      'openingBalance': safeOpening,
+      'cashSalesTotal': safeCash,
+      'transferSalesTotal': safeTransfer,
+      'cardSalesTotal': safeCard,
+      'expensesTotal': safeExpenses,
+      'expectedBalance': expectedBalance,
+      'notes': notes.trim(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      if (isClosed && safeActual != null) ...{
+        'actualBalance': safeActual,
+        'difference': safeActual - expectedBalance,
+      },
+    };
+
+    final batch = _firestore.batch();
+    batch.update(_cashSessionsCol.doc(sessionId), updates);
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'edit_cash_session',
+      'performedByUid': performedByUid,
+      'entityType': 'cash_session',
+      'entityId': sessionId,
+      'summary':
+          'Sesión de caja editada (Base: $safeOpening, Esperado: $expectedBalance)',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  /// Elimina una sesión o cierre de caja histórico (SOLO DUEÑO).
+  Future<void> deleteCashSession({
+    required String sessionId,
+    required String performedByUid,
+  }) async {
+    final batch = _firestore.batch();
+    batch.delete(_cashSessionsCol.doc(sessionId));
+    batch.set(_auditLogsCol.doc(), {
+      'action': 'delete_cash_session',
+      'performedByUid': performedByUid,
+      'entityType': 'cash_session',
+      'entityId': sessionId,
+      'summary': 'Sesión de caja eliminada por dueño',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 
   /// Sincronización Financiera del Dueño (Modo Spark):

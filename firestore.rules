@@ -89,7 +89,7 @@ rules_version = '2';
 //   - reason, referenceId, referenceType, performedByName, sku
 //   - createdAt: timestamp (required)
 //
-// Collection: sales (NO DELETE; strict seller return-only update)
+// Collection: sales (Owner-only delete; strict seller return-only update)
 // Document ID: {saleId}
 // Fields:
 //   - sellerUid: string (required, immutable, must equal request.auth.uid on create)
@@ -101,15 +101,15 @@ rules_version = '2';
 //   - createdAt: timestamp (required, immutable)
 //   - updatedAt: timestamp (optional)
 //
-// Collection: returns_exchanges (IMMUTABLE LEDGER)
+// Collection: returns_exchanges (Owner-only update/delete; sellers create-only)
 // Document ID: {docId}
 // Fields:
-//   - saleId: string (required, 1..128)
+//   - saleId: string (required, immutable, 1..128)
 //   - type: string (required, enum: 'return' | 'exchange' | 'partial_return')
-//   - performedByUid: string (required, must equal request.auth.uid)
+//   - performedByUid: string (required, immutable, 1..128; must equal request.auth.uid on create)
 //   - refundAmount: int (optional, >= 0), differenceAmount: int (optional)
 //   - returnedItems / exchangedItems / items: list (optional, <= 200)
-//   - createdAt: timestamp (required)
+//   - createdAt: timestamp (required, immutable), updatedAt: timestamp (optional)
 //
 // Collection: customers
 // Document ID: {customerId}
@@ -119,7 +119,7 @@ rules_version = '2';
 //   - createdAt: timestamp (required, immutable)
 //   - updatedAt: timestamp (required)
 //
-// Collection: layaways & credits (NO DELETE)
+// Collection: layaways & credits (Owner-only delete)
 // Document ID: {layawayId} / {creditId}
 // Fields:
 //   - customerId: string (required, immutable, 1..128)
@@ -131,12 +131,12 @@ rules_version = '2';
 //   - createdAt: timestamp (required, immutable)
 //   - updatedAt: timestamp (required)
 //
-// Collection: cash_sessions (NO DELETE)
+// Collection: cash_sessions (Owner-only delete; owner can edit openingBalance & closed sessions)
 // Document ID: {sessionId}
 // Fields:
 //   - openedByUid: string (required, immutable, 1..128)
 //   - status: string (required, enum: 'open' | 'closed')
-//   - openingBalance: int (required, immutable, >= 0)
+//   - openingBalance: int (required, immutable for sellers, >= 0)
 //   - openedAt: timestamp (required, immutable)
 //   - expectedBalance, actualBalance, difference, cashSalesTotal, transferSalesTotal, cardSalesTotal, expensesTotal
 //   - createdAt: timestamp (optional, immutable if present), updatedAt: timestamp (optional)
@@ -543,7 +543,7 @@ service cloud.firestore {
         data.keys().size() <= 25 &&
         isValidString(data.saleId, 1, 128) &&
         data.type in ['return', 'exchange', 'partial_return'] &&
-        data.performedByUid == request.auth.uid &&
+        isValidString(data.performedByUid, 1, 128) &&
         isOptionalNonNegInt(data, 'refundAmount') &&
         (!('differenceAmount' in data) || data.differenceAmount is int) &&
         isOptionalList(data, 'returnedItems', 200) &&
@@ -554,7 +554,8 @@ service cloud.firestore {
         isOptionalString(data, 'performedByName', 0, 120) &&
         isOptionalString(data, 'customerId', 0, 128) &&
         isOptionalString(data, 'cashSessionId', 0, 128) &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        isOptionalTimestamp(data, 'updatedAt');
     }
 
     function isValidCustomer(data) {
@@ -821,7 +822,7 @@ service cloud.firestore {
         isValidSellerSaleReturnUpdate()
       );
 
-      allow delete: if false;
+      allow delete: if isOwner();
     }
 
     match /returns_exchanges/{docId} {
@@ -832,8 +833,10 @@ service cloud.firestore {
         request.resource.data.performedByUid == request.auth.uid &&
         isValidReturnExchange(request.resource.data);
 
-      allow update: if false;
-      allow delete: if false;
+      allow update: if isOwner() &&
+        isValidReturnExchange(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt', 'saleId', 'performedByUid']);
+      allow delete: if isOwner();
     }
 
     // =========================================================================
@@ -855,7 +858,7 @@ service cloud.firestore {
       allow update: if isActiveUser() &&
         isValidLayaway(request.resource.data) &&
         areImmutableFieldsUnchanged(['createdAt', 'customerId']);
-      allow delete: if false;
+      allow delete: if isOwner();
     }
 
     match /credits/{creditId} {
@@ -864,7 +867,7 @@ service cloud.firestore {
       allow update: if isActiveUser() &&
         isValidCredit(request.resource.data) &&
         areImmutableFieldsUnchanged(['createdAt', 'customerId']);
-      allow delete: if false;
+      allow delete: if isOwner();
     }
 
     match /cash_sessions/{sessionId} {
@@ -883,17 +886,19 @@ service cloud.firestore {
         )
       );
 
-      allow update: if isValidCashSession(request.resource.data) &&
-        areImmutableFieldsUnchanged(['createdAt', 'openedByUid', 'openedAt', 'openingBalance']) && (
-          isOwner() ||
-          (
-            sellerCanManageCash() &&
-            resource.data.openedByUid == request.auth.uid &&
-            resource.data.status == 'open'
-          )
-        );
+      allow update: if isValidCashSession(request.resource.data) && (
+        (
+          isOwner() &&
+          areImmutableFieldsUnchanged(['createdAt', 'openedByUid', 'openedAt'])
+        ) || (
+          sellerCanManageCash() &&
+          resource.data.openedByUid == request.auth.uid &&
+          resource.data.status == 'open' &&
+          areImmutableFieldsUnchanged(['createdAt', 'openedByUid', 'openedAt', 'openingBalance'])
+        )
+      );
 
-      allow delete: if false;
+      allow delete: if isOwner();
     }
 
     // =========================================================================

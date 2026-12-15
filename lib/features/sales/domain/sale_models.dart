@@ -110,6 +110,7 @@ class SaleRecord {
     required this.financialsSynced,
     this.customerId,
     this.customerName,
+    this.notes = '',
     this.createdAt,
   });
 
@@ -130,6 +131,7 @@ class SaleRecord {
   final bool financialsSynced;
   final String? customerId;
   final String? customerName;
+  final String notes;
   final DateTime? createdAt;
 
   int get totalPieces =>
@@ -161,6 +163,7 @@ class SaleRecord {
       financialsSynced: d['financialsSynced'] == true,
       customerId: d['customerId'] as String?,
       customerName: d['customerName'] as String?,
+      notes: (d['notes'] as String?) ?? '',
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
     );
   }

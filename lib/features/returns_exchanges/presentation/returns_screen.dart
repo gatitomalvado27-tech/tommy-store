@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
@@ -28,6 +29,7 @@ class _ReturnsScreenState extends ConsumerState<ReturnsScreen> {
         ref.watch(recentSalesStreamProvider).asData?.value ?? const <SaleRecord>[];
     final returnsAsync = ref.watch(returnsStreamProvider);
     final appUser = ref.watch(currentAppUserProvider).asData?.value;
+    final isOwner = ref.watch(isRealOwnerProvider);
     final canProcess = (appUser?.isOwner ?? false) ||
         (appUser?.permissions.canProcessReturns ?? false);
 
@@ -151,6 +153,19 @@ class _ReturnsScreenState extends ConsumerState<ReturnsScreen> {
                                           .format(r.createdAt!),
                                       style:
                                           Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  if (isOwner)
+                                    IconButton(
+                                      tooltip: 'Editar o eliminar registro',
+                                      onPressed: () => showDialog<void>(
+                                        context: context,
+                                        builder: (_) =>
+                                            _EditReturnDialog(record: r),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.edit_outlined,
+                                        size: 18,
+                                      ),
                                     ),
                                 ],
                               ),
@@ -409,6 +424,177 @@ class _ProcessReturnDialogState extends ConsumerState<_ProcessReturnDialog> {
                   }
                 },
           child: const Text('Confirmar'),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditReturnDialog extends ConsumerStatefulWidget {
+  const _EditReturnDialog({required this.record});
+
+  final ReturnExchangeRecord record;
+
+  @override
+  ConsumerState<_EditReturnDialog> createState() => _EditReturnDialogState();
+}
+
+class _EditReturnDialogState extends ConsumerState<_EditReturnDialog> {
+  late final TextEditingController _refundCtrl;
+  late final TextEditingController _diffCtrl;
+  late final TextEditingController _reasonCtrl;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refundCtrl = TextEditingController(text: '${widget.record.refundAmount}');
+    _diffCtrl =
+        TextEditingController(text: '${widget.record.differenceAmount}');
+    _reasonCtrl = TextEditingController(text: widget.record.reason);
+  }
+
+  @override
+  void dispose() {
+    _refundCtrl.dispose();
+    _diffCtrl.dispose();
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _deleteRecord() async {
+    final appUser = ref.read(currentAppUserProvider).asData?.value;
+    if (appUser == null || !appUser.isOwner) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Eliminar movimiento'),
+        content: const Text(
+          '¿Seguro que deseas eliminar este registro de cambio/devolución?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.outOfStock),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(returnsRepositoryProvider).deleteReturnExchange(
+            docId: widget.record.id,
+            performedByUid: appUser.uid,
+          );
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al eliminar registro: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Editar Cambio / Devolución'),
+      content: SizedBox(
+        width: 340,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _refundCtrl,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(
+                  labelText: 'Monto reembolsado (COP)',
+                  prefixText: '\$ ',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _diffCtrl,
+                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'^-?[0-9]*')),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'Diferencia por cambio (COP)',
+                  prefixText: '\$ ',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _reasonCtrl,
+                decoration: const InputDecoration(labelText: 'Motivo'),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _saving ? null : _deleteRecord,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.outOfStock,
+                    side: const BorderSide(color: AppColors.outOfStock),
+                  ),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('Eliminar registro'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  final appUser =
+                      ref.read(currentAppUserProvider).asData?.value;
+                  if (appUser == null || !appUser.isOwner) return;
+                  final refund = int.tryParse(
+                        _refundCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
+                      ) ??
+                      0;
+                  final diff = int.tryParse(_diffCtrl.text.trim()) ?? 0;
+                  setState(() => _saving = true);
+                  try {
+                    await ref
+                        .read(returnsRepositoryProvider)
+                        .updateReturnExchange(
+                          docId: widget.record.id,
+                          refundAmount: refund,
+                          differenceAmount: diff,
+                          reason: _reasonCtrl.text,
+                          performedByUid: appUser.uid,
+                        );
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    setState(() => _saving = false);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al guardar: $e')),
+                      );
+                    }
+                  }
+                },
+          child: const Text('Guardar'),
         ),
       ],
     );

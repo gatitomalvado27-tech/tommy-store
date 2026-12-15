@@ -284,6 +284,7 @@ class _LayawayCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isOwner = ref.watch(isRealOwnerProvider);
     final statusBadge = layaway.status == 'completed'
         ? StatusBadge.inStock('Completado')
         : layaway.status == 'cancelled'
@@ -310,6 +311,15 @@ class _LayawayCard extends ConsumerWidget {
                 ),
               ),
               statusBadge,
+              if (isOwner)
+                IconButton(
+                  tooltip: 'Editar o eliminar apartado',
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => _EditLayawayDialog(layaway: layaway),
+                  ),
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                ),
             ],
           ),
           if (itemLabel.isNotEmpty) ...[
@@ -395,6 +405,7 @@ class _CreditCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isOwner = ref.watch(isRealOwnerProvider);
     final badge = credit.status == 'paid'
         ? StatusBadge.inStock('Pagado')
         : credit.isOverdue
@@ -415,6 +426,15 @@ class _CreditCard extends ConsumerWidget {
                 ),
               ),
               badge,
+              if (isOwner)
+                IconButton(
+                  tooltip: 'Editar o eliminar crédito',
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => _EditCreditDialog(credit: credit),
+                  ),
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                ),
             ],
           ),
           if (credit.notes.isNotEmpty) ...[
@@ -996,6 +1016,448 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
                   if (context.mounted) Navigator.pop(context);
                 },
           child: const Text('Confirmar Abono'),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditLayawayDialog extends ConsumerStatefulWidget {
+  const _EditLayawayDialog({required this.layaway});
+
+  final LayawayRecord layaway;
+
+  @override
+  ConsumerState<_EditLayawayDialog> createState() => _EditLayawayDialogState();
+}
+
+class _EditLayawayDialogState extends ConsumerState<_EditLayawayDialog> {
+  late final TextEditingController _totalCtrl;
+  late final TextEditingController _paidCtrl;
+  late final TextEditingController _notesCtrl;
+  late String _status;
+  bool _saving = false;
+
+  static const _validStatuses = <String>[
+    'active',
+    'completed',
+    'cancelled',
+    'expired',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _totalCtrl = TextEditingController(text: '${widget.layaway.totalAmount}');
+    _paidCtrl = TextEditingController(text: '${widget.layaway.paidAmount}');
+    _notesCtrl = TextEditingController(text: widget.layaway.notes);
+    _status = _validStatuses.contains(widget.layaway.status)
+        ? widget.layaway.status
+        : 'active';
+  }
+
+  @override
+  void dispose() {
+    _totalCtrl.dispose();
+    _paidCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  int _parseInt(TextEditingController c) =>
+      int.tryParse(c.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  Future<void> _deleteLayaway() async {
+    final appUser = ref.read(currentAppUserProvider).asData?.value;
+    if (appUser == null || !appUser.isOwner) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Eliminar apartado'),
+        content: Text(
+          '¿Seguro que deseas eliminar el apartado de ${widget.layaway.customerName}? Si estaba activo, se liberará el stock reservado.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.outOfStock),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(layawaysCreditsRepositoryProvider).deleteLayaway(
+            layaway: widget.layaway,
+            performedByUid: appUser.uid,
+          );
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al eliminar apartado: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = _parseInt(_totalCtrl);
+    final paid = _parseInt(_paidCtrl).clamp(0, total);
+    final remaining = total - paid;
+
+    return AlertDialog(
+      title: Text('Editar Apartado · ${widget.layaway.customerName}'),
+      content: SizedBox(
+        width: 340,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _totalCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Valor Total',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _paidCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Abonado',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _status,
+                decoration: const InputDecoration(labelText: 'Estado'),
+                items: const [
+                  DropdownMenuItem(value: 'active', child: Text('Activo')),
+                  DropdownMenuItem(
+                    value: 'completed',
+                    child: Text('Completado'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'cancelled',
+                    child: Text('Cancelado'),
+                  ),
+                  DropdownMenuItem(value: 'expired', child: Text('Vencido')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _status = v);
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                decoration: const InputDecoration(labelText: 'Notas'),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Saldo pendiente: ${CopFormatter.format(remaining)}',
+                  style: tabularCurrencyStyle(context, fontSize: 13),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _saving ? null : _deleteLayaway,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.outOfStock,
+                    side: const BorderSide(color: AppColors.outOfStock),
+                  ),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('Eliminar apartado'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  final appUser =
+                      ref.read(currentAppUserProvider).asData?.value;
+                  if (appUser == null || !appUser.isOwner) return;
+                  setState(() => _saving = true);
+                  try {
+                    await ref
+                        .read(layawaysCreditsRepositoryProvider)
+                        .updateLayaway(
+                          layawayId: widget.layaway.id,
+                          totalAmount: total,
+                          paidAmount: paid,
+                          status: _status,
+                          notes: _notesCtrl.text,
+                          performedByUid: appUser.uid,
+                        );
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    setState(() => _saving = false);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al guardar apartado: $e')),
+                      );
+                    }
+                  }
+                },
+          child: const Text('Guardar'),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditCreditDialog extends ConsumerStatefulWidget {
+  const _EditCreditDialog({required this.credit});
+
+  final CreditRecord credit;
+
+  @override
+  ConsumerState<_EditCreditDialog> createState() => _EditCreditDialogState();
+}
+
+class _EditCreditDialogState extends ConsumerState<_EditCreditDialog> {
+  late final TextEditingController _totalCtrl;
+  late final TextEditingController _paidCtrl;
+  late final TextEditingController _notesCtrl;
+  late String _status;
+  bool _saving = false;
+
+  static const _validStatuses = <String>[
+    'active',
+    'paid',
+    'overdue',
+    'cancelled',
+    'defaulted',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _totalCtrl = TextEditingController(text: '${widget.credit.totalAmount}');
+    _paidCtrl = TextEditingController(text: '${widget.credit.paidAmount}');
+    _notesCtrl = TextEditingController(text: widget.credit.notes);
+    _status = _validStatuses.contains(widget.credit.status)
+        ? widget.credit.status
+        : 'active';
+  }
+
+  @override
+  void dispose() {
+    _totalCtrl.dispose();
+    _paidCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  int _parseInt(TextEditingController c) =>
+      int.tryParse(c.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  Future<void> _deleteCredit() async {
+    final appUser = ref.read(currentAppUserProvider).asData?.value;
+    if (appUser == null || !appUser.isOwner) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Eliminar crédito'),
+        content: Text(
+          '¿Seguro que deseas eliminar el crédito de ${widget.credit.customerName}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.outOfStock),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(layawaysCreditsRepositoryProvider).deleteCredit(
+            creditId: widget.credit.id,
+            performedByUid: appUser.uid,
+          );
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al eliminar crédito: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = _parseInt(_totalCtrl);
+    final paid = _parseInt(_paidCtrl).clamp(0, total);
+    final remaining = total - paid;
+
+    return AlertDialog(
+      title: Text('Editar Crédito · ${widget.credit.customerName}'),
+      content: SizedBox(
+        width: 340,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _totalCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Valor Total',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _paidCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Pagado',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _status,
+                decoration: const InputDecoration(labelText: 'Estado'),
+                items: const [
+                  DropdownMenuItem(value: 'active', child: Text('Pendiente')),
+                  DropdownMenuItem(value: 'paid', child: Text('Pagado')),
+                  DropdownMenuItem(value: 'overdue', child: Text('Vencido')),
+                  DropdownMenuItem(
+                    value: 'cancelled',
+                    child: Text('Cancelado'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'defaulted',
+                    child: Text('Incobrable'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _status = v);
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                decoration: const InputDecoration(labelText: 'Concepto / Notas'),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Saldo pendiente: ${CopFormatter.format(remaining)}',
+                  style: tabularCurrencyStyle(context, fontSize: 13),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _saving ? null : _deleteCredit,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.outOfStock,
+                    side: const BorderSide(color: AppColors.outOfStock),
+                  ),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('Eliminar crédito'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  final appUser =
+                      ref.read(currentAppUserProvider).asData?.value;
+                  if (appUser == null || !appUser.isOwner) return;
+                  setState(() => _saving = true);
+                  try {
+                    await ref
+                        .read(layawaysCreditsRepositoryProvider)
+                        .updateCredit(
+                          creditId: widget.credit.id,
+                          totalAmount: total,
+                          paidAmount: paid,
+                          status: _status,
+                          notes: _notesCtrl.text,
+                          performedByUid: appUser.uid,
+                        );
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    setState(() => _saving = false);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al guardar crédito: $e')),
+                      );
+                    }
+                  }
+                },
+          child: const Text('Guardar'),
         ),
       ],
     );
